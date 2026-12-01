@@ -58,13 +58,21 @@ function toHex([r, g, b]) {
 const WEB_MAX_EDGE = 2560;
 /** 像素太多时跳过无损候选（编码极慢且几乎必负于有损） */
 const LOSSLESS_MAX_PIXELS = 2560 * 2560;
+/** 有损候选质量：先高后低；仅当更大时再降，避免已压小的图被 q90 撑大 */
+const LOSSY_QUALITIES = [90, 80, 70, 60, 50];
 
 /**
- * 智能压缩：无损与高质有损都编码，取更小者。
- * 「画质无损」优先，但若无损体积更大（常见于 JPEG 源）则改用有损，避免越压越大。
+ * @typedef {{ data: Buffer, info: { width?: number, height?: number }, encoding: 'lossless' | 'lossy' | 'original' }} ImageEncodeCandidate
+ */
+
+/**
+ * 智能压缩：在「原 WebP 透传 / 有损 / 无损」中取更小者。
+ * 已压过的小图（尤其 WebP）再按固定 q90 编码常会膨胀，故：
+ * - 无需缩边且源已是 WebP 时，原文件直接参选；
+ * - 编码结果若仍大于原文件，逐级降低有损质量，尽量不超过原体积。
  *
  * @param {Buffer} buf
- * @returns {Promise<{ w: number, h: number, color: string, lqip: string, webp: Buffer, encoding: 'lossless' | 'lossy' }>}
+ * @returns {Promise<{ w: number, h: number, color: string, lqip: string, webp: Buffer, encoding: 'lossless' | 'lossy' | 'original' }>}
  */
 export async function buildImageAssets(buf) {
   const meta = await sharp(buf, { failOn: 'none' }).rotate().metadata();
@@ -73,8 +81,9 @@ export async function buildImageAssets(buf) {
   }
 
   const longEdge = Math.max(meta.width, meta.height);
+  const needsResize = longEdge > WEB_MAX_EDGE;
   const pipeline = sharp(buf, { failOn: 'none' }).rotate();
-  if (longEdge > WEB_MAX_EDGE) {
+  if (needsResize) {
     pipeline.resize({
       width: meta.width >= meta.height ? WEB_MAX_EDGE : undefined,
       height: meta.height > meta.width ? WEB_MAX_EDGE : undefined,
@@ -82,21 +91,27 @@ export async function buildImageAssets(buf) {
     });
   }
 
-  const outW = longEdge > WEB_MAX_EDGE
+  const outW = needsResize
     ? meta.width >= meta.height
       ? WEB_MAX_EDGE
       : Math.round((meta.width / meta.height) * WEB_MAX_EDGE)
     : meta.width;
-  const outH = longEdge > WEB_MAX_EDGE
+  const outH = needsResize
     ? meta.height > meta.width
       ? WEB_MAX_EDGE
       : Math.round((meta.height / meta.width) * WEB_MAX_EDGE)
     : meta.height;
   const tryLossless = outW * outH <= LOSSLESS_MAX_PIXELS;
+  // 已是 WebP 且无需缩边/转取向/拆动画时，原文件直接参选，避免再编码膨胀
+  const canPassthrough =
+    !needsResize &&
+    meta.format === 'webp' &&
+    !meta.pages &&
+    (meta.orientation == null || meta.orientation === 1);
 
   const lossyPromise = pipeline
     .clone()
-    .webp({ quality: 90, effort: 4 })
+    .webp({ quality: LOSSY_QUALITIES[0], effort: 4 })
     .toBuffer({ resolveWithObject: true });
 
   const losslessPromise = tryLossless
@@ -121,10 +136,41 @@ export async function buildImageAssets(buf) {
       .toBuffer({ resolveWithObject: true }),
   ]);
 
-  /** @type {{ data: Buffer, info: { width?: number, height?: number }, encoding: 'lossless' | 'lossy' }} */
-  let chosen = { ...lossyOut, encoding: 'lossy' };
-  if (losslessOut && losslessOut.data.length <= lossyOut.data.length) {
-    chosen = { ...losslessOut, encoding: 'lossless' };
+  /** @type {ImageEncodeCandidate[]} */
+  const candidates = [{ ...lossyOut, encoding: 'lossy' }];
+  if (losslessOut) {
+    candidates.push({ ...losslessOut, encoding: 'lossless' });
+  }
+  if (canPassthrough) {
+    candidates.push({
+      data: buf,
+      info: { width: meta.width, height: meta.height },
+      encoding: 'original',
+    });
+  }
+
+  /** @param {ImageEncodeCandidate[]} list */
+  const pickSmallest = (list) =>
+    list.reduce((best, cur) =>
+      cur.data.length < best.data.length ? cur : best,
+    );
+
+  let chosen = pickSmallest(candidates);
+
+  // 编码结果仍大于原文件：降质量再试（JPEG/PNG 必须转 WebP，尽量不超过原体积）
+  if (chosen.data.length > buf.length && chosen.encoding !== 'original') {
+    for (const q of LOSSY_QUALITIES.slice(1)) {
+      const out = await pipeline
+        .clone()
+        .webp({ quality: q, effort: 4 })
+        .toBuffer({ resolveWithObject: true });
+      const next = /** @type {ImageEncodeCandidate} */ ({
+        ...out,
+        encoding: 'lossy',
+      });
+      if (next.data.length < chosen.data.length) chosen = next;
+      if (chosen.data.length <= buf.length) break;
+    }
   }
 
   const color = toHex([thumb.data[0], thumb.data[1], thumb.data[2]]);
@@ -144,32 +190,46 @@ export async function buildImageAssets(buf) {
  * @param {ImageMetaEntry} entry
  */
 export async function upsertImageMeta(hash, entry) {
-  const all = await loadImageMeta();
-  const key = hash.toLowerCase();
-  const next = {
-    w: entry.w,
-    h: entry.h,
-    ...(entry.color ? { color: entry.color } : {}),
-    ...(entry.lqip ? { lqip: entry.lqip } : {}),
-  };
-  const prev = all[key];
-  if (
-    prev &&
-    prev.w === next.w &&
-    prev.h === next.h &&
-    prev.color === next.color &&
-    prev.lqip === next.lqip
-  ) {
-    return { changed: false, entry: prev };
+  return upsertImageMetaMany([{ hash, ...entry }]);
+}
+
+/**
+ * 批量写入 meta（图床多图上传时只落盘一次，避免反复触发文件监听）。
+ * @param {Array<{ hash: string } & ImageMetaEntry>} entries
+ */
+export async function upsertImageMetaMany(entries) {
+  if (!entries.length) return { changed: false };
+  const all = await loadImageMeta({ fresh: true });
+  let changed = false;
+  for (const entry of entries) {
+    const key = entry.hash.toLowerCase();
+    const next = {
+      w: entry.w,
+      h: entry.h,
+      ...(entry.color ? { color: entry.color } : {}),
+      ...(entry.lqip ? { lqip: entry.lqip } : {}),
+    };
+    const prev = all[key];
+    if (
+      prev &&
+      prev.w === next.w &&
+      prev.h === next.h &&
+      prev.color === next.color &&
+      prev.lqip === next.lqip
+    ) {
+      continue;
+    }
+    all[key] = next;
+    changed = true;
   }
-  all[key] = next;
+  if (!changed) return { changed: false };
   const sorted = Object.fromEntries(
     Object.entries(all).sort(([a], [b]) => a.localeCompare(b)),
   );
   cache = sorted;
   await fs.mkdir(path.dirname(IMAGE_META_PATH), { recursive: true });
   await fs.writeFile(IMAGE_META_PATH, `${JSON.stringify(sorted, null, 2)}\n`, 'utf8');
-  return { changed: true, entry: sorted[key] };
+  return { changed: true };
 }
 
 /**
@@ -177,15 +237,30 @@ export async function upsertImageMeta(hash, entry) {
  * @param {string} hash
  */
 export async function removeImageMeta(hash) {
+  const result = await removeImageMetaMany([hash]);
+  return { removed: result.removed > 0 };
+}
+
+/**
+ * 批量删除 meta（多图删除时只落盘一次）。
+ * @param {string[]} hashes
+ */
+export async function removeImageMetaMany(hashes) {
+  if (!hashes.length) return { removed: 0 };
   const all = await loadImageMeta({ fresh: true });
-  const key = hash.toLowerCase();
-  if (!(key in all)) return { removed: false };
-  delete all[key];
+  let removed = 0;
+  for (const hash of hashes) {
+    const key = hash.toLowerCase();
+    if (!(key in all)) continue;
+    delete all[key];
+    removed += 1;
+  }
+  if (!removed) return { removed: 0 };
   const sorted = Object.fromEntries(
     Object.entries(all).sort(([a], [b]) => a.localeCompare(b)),
   );
   cache = sorted;
   await fs.mkdir(path.dirname(IMAGE_META_PATH), { recursive: true });
   await fs.writeFile(IMAGE_META_PATH, `${JSON.stringify(sorted, null, 2)}\n`, 'utf8');
-  return { removed: true };
+  return { removed };
 }

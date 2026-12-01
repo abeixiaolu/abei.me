@@ -7,7 +7,6 @@ import {
   onSettled,
 } from 'solid-js';
 import Badge from '../../components/Badge';
-import Checkbox from '../../components/Checkbox';
 import Seo from '../../components/Seo';
 import StnHeader from '../../components/StnHeader';
 import { bindImageLightbox } from '../../lib/image-lightbox';
@@ -86,6 +85,8 @@ export default function ImgbedAdmin() {
   const [filter, setFilter] = createSignal<Filter>('all');
   const [selected, setSelected] = createSignal<Set<string>>(new Set());
   const [busy, setBusy] = createSignal(false);
+  const [uploading, setUploading] = createSignal(0);
+  const [deleting, setDeleting] = createSignal(false);
   const [dragOver, setDragOver] = createSignal(false);
   const [localOnlyHint, setLocalOnlyHint] = createSignal(false);
   let gridRoot!: HTMLUListElement;
@@ -133,7 +134,7 @@ export default function ImgbedAdmin() {
     })();
   });
 
-  // 列表刷新后复用正文 / Film 同款 LQIP 淡入 + 灯箱
+  // 列表刷新后复用 LQIP 淡入 + 灯箱
   createEffect(
     () => inventory(),
     () => {
@@ -191,36 +192,45 @@ export default function ImgbedAdmin() {
       notify('请选择图片文件');
       return;
     }
+    if (uploading()) return;
     const form = new FormData();
     for (const file of list) form.append('files', file);
     setBusy(true);
-    notify(`上传中 ${list.length} 张…`);
-    const res = await api<{ uploaded: { hash: string; cdn: string }[] }>(
-      '/upload',
-      { method: 'POST', body: form },
-    );
-    setBusy(false);
-    if (!res.ok) {
-      notify(res.error);
-      return;
-    }
-    const urls = res.data.uploaded.map((u) => u.cdn).filter(Boolean);
-    if (urls.length) {
-      try {
-        await navigator.clipboard.writeText(urls.join('\n'));
-        notify('图片链接已复制到剪贴板', {
-          description:
-            urls.length === 1 ? urls[0] : `${urls.length} 条，已用换行分隔`,
-        });
-      } catch {
-        notify('上传成功，但复制失败', {
-          description: urls.join(' · '),
-        });
+    setUploading(list.length);
+    try {
+      const res = await api<{
+        uploaded: { name?: string; hash: string; cdn: string }[];
+      }>('/upload', { method: 'POST', body: form });
+      if (!res.ok) {
+        notify(res.error);
+        return;
       }
-    } else {
-      notify(`已上传 ${res.data.uploaded.length} 张`);
+      // 先复制再刷新列表，避免任何后续 UI 更新抢焦点/打断剪贴板
+      const markdown = res.data.uploaded
+        .filter((u) => u.cdn)
+        .map((u) => `![](${u.cdn})`)
+        .join('\n');
+      if (markdown) {
+        try {
+          await navigator.clipboard.writeText(markdown);
+          const n = res.data.uploaded.filter((u) => u.cdn).length;
+          notify('Markdown 图片已复制', {
+            description:
+              n === 1 ? markdown : `${n} 张，已用换行分隔的 ![](url)`,
+          });
+        } catch {
+          notify('上传成功，但复制失败', {
+            description: markdown.replaceAll('\n', ' · '),
+          });
+        }
+      } else {
+        notify(`已上传 ${res.data.uploaded.length} 张`);
+      }
+      await loadList();
+    } finally {
+      setBusy(false);
+      setUploading(0);
     }
-    await loadList();
   }
 
   async function onDeleteSelected() {
@@ -230,6 +240,7 @@ export default function ImgbedAdmin() {
       return;
     }
     if (!confirm(`确认删除 ${hashes.length} 张未引用图片？`)) return;
+    setDeleting(true);
     setBusy(true);
     const res = await api<{ results: unknown[] }>('/delete', {
       method: 'POST',
@@ -237,25 +248,13 @@ export default function ImgbedAdmin() {
       body: JSON.stringify({ hashes }),
     });
     setBusy(false);
+    setDeleting(false);
     if (!res.ok) {
       notify(res.error);
       return;
     }
     notify(`已删除 ${hashes.length} 张`);
     await loadList();
-  }
-
-  async function copyCdn(url: string | null) {
-    if (!url) {
-      notify('无 CDN URL（仅 meta）');
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(url);
-      notify('已复制', { description: url });
-    } catch {
-      notify('复制失败', { description: url });
-    }
   }
 
   return (
@@ -282,23 +281,22 @@ export default function ImgbedAdmin() {
 
       <Show when={authed() === false}>
         <form
-          class="hw-panel mt-6 p-4 sm:p-5"
+          class="hw-panel mt-6 flex items-center gap-2 p-4 sm:p-5"
           onSubmit={onLogin}
         >
-          <label class="block text-xs uppercase tracking-wider text-dim">
-            Password
-            <input
-              type="password"
-              class="mt-2 w-full rounded-[var(--radius-control)] border border-line bg-panel px-3 py-2 text-sm text-ink outline-none focus:border-ink"
-              value={password()}
-              onInput={(e) => setPassword(e.currentTarget.value)}
-              autocomplete="current-password"
-              disabled={busy()}
-            />
-          </label>
+          <input
+            type="password"
+            aria-label="Password"
+            placeholder="Password"
+            class="min-w-0 flex-1 rounded-[var(--radius-control)] border border-line bg-panel px-3 py-2 text-sm text-ink outline-none focus:border-ink"
+            value={password()}
+            onInput={(e) => setPassword(e.currentTarget.value)}
+            autocomplete="current-password"
+            disabled={busy()}
+          />
           <button
             type="submit"
-            class="hw-key inline-flex items-center gap-2 px-4 py-2 text-sm"
+            class="hw-key inline-flex shrink-0 items-center gap-2 px-4 py-2 text-sm"
             disabled={busy() || !password()}
           >
             <span class="i-carbon-locked" />
@@ -349,48 +347,73 @@ export default function ImgbedAdmin() {
           <button
             type="button"
             class="hw-key inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-            disabled={busy() || selectedOrphans().length === 0}
+            disabled={busy() || deleting() || selectedOrphans().length === 0}
+            aria-busy={deleting() ? ('true' as const) : undefined}
             onClick={() => void onDeleteSelected()}
           >
-            <span class="i-carbon-trash-can shrink-0 text-sm" aria-hidden="true" />
-            删除所选 ({selectedOrphans().length})
-          </button>
-          <button
-            type="button"
-            class="hw-key px-3 py-1.5 text-xs"
-            disabled={busy()}
-            onClick={() => void loadList()}
-          >
-            刷新
+            <span
+              class={[
+                'size-3.5 shrink-0',
+                deleting()
+                  ? 'i-carbon-circle-dash animate-spin'
+                  : 'i-carbon-trash-can',
+              ]}
+              aria-hidden="true"
+            />
+            {deleting()
+              ? '删除中…'
+              : `删除所选 (${selectedOrphans().length})`}
           </button>
         </div>
 
         <label
           class={[
-            'hw-panel mt-4 flex cursor-pointer flex-col items-center justify-center gap-2 border border-dashed border-line px-4 py-8 text-center text-sm text-dim transition-colors',
-            { 'border-ink bg-metal/40': dragOver() },
+            'hw-panel mt-4 flex flex-col items-center justify-center gap-2 border border-dashed border-line px-4 py-8 text-center text-sm text-dim transition-colors',
+            {
+              'cursor-pointer': uploading() === 0,
+              'pointer-events-none opacity-80': uploading() > 0,
+              'border-ink bg-metal/40': dragOver() && uploading() === 0,
+            },
           ]}
+          aria-busy={uploading() > 0 ? 'true' : undefined}
           onDragOver={(e) => {
+            if (uploading()) return;
             e.preventDefault();
             setDragOver(true);
           }}
-          onDragLeave={() => setDragOver(false)}
+          onDragLeave={() => {
+            setDragOver(false);
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
+            if (uploading()) return;
             if (e.dataTransfer?.files?.length) {
               void uploadFiles(e.dataTransfer.files);
             }
           }}
         >
-          <span class="i-carbon-cloud-upload text-xl text-ink" />
-          <span>拖拽图片到此处，或点击选择（支持多选）</span>
+          <Show
+            when={uploading()}
+            fallback={
+              <>
+                <span class="i-carbon-cloud-upload text-xl text-ink" />
+                <span>拖拽图片到此处，或点击选择（支持多选）</span>
+              </>
+            }
+          >
+            <span
+              class="i-carbon-circle-dash size-6 animate-spin text-ink"
+              aria-hidden="true"
+            />
+            <span>上传中 {uploading()} 张…</span>
+          </Show>
           <input
             type="file"
             accept="image/*"
             multiple
             class="sr-only"
-            disabled={busy()}
+            disabled={busy() || Boolean(uploading())}
             onChange={(e) => {
               const files = e.currentTarget.files;
               if (files?.length) void uploadFiles(files);
@@ -411,12 +434,19 @@ export default function ImgbedAdmin() {
               return (
                 <li
                   class={[
-                    'hw-key overflow-hidden',
+                    'hw-key relative overflow-hidden',
                     {
-                      'opacity-60': item.referenced,
-                      'ring-2 ring-ink': checked(),
+                      'outline outline-2 outline-offset-2 outline-ink':
+                        checked(),
+                      'cursor-pointer': canSelect(),
                     },
                   ]}
+                  aria-selected={
+                    canSelect() ? (checked() ? 'true' : 'false') : undefined
+                  }
+                  onClick={() => {
+                    if (canSelect()) toggleHash(item.hash);
+                  }}
                 >
                   <div class="relative aspect-square bg-tray">
                     <Show
@@ -458,43 +488,6 @@ export default function ImgbedAdmin() {
                         />
                       </span>
                     </Show>
-                    <Show when={canSelect()}>
-                      <Checkbox
-                        class="absolute left-2 top-2 z-10"
-                        size="sm"
-                        label={`选择 ${item.hash}`}
-                        checked={checked()}
-                        onChange={() => toggleHash(item.hash)}
-                      />
-                    </Show>
-                  </div>
-                  <div class="space-y-2 px-2.5 py-2.5">
-                    <div class="flex flex-wrap gap-1">
-                      <Show when={item.referenced}>
-                        <Badge tone="success">USED</Badge>
-                      </Show>
-                      <Show when={!item.referenced}>
-                        <Badge tone="warning">ORPHAN</Badge>
-                      </Show>
-                      <Show when={item.onRemote}>
-                        <Badge>REMOTE</Badge>
-                      </Show>
-                      <Show when={item.inMeta}>
-                        <Badge tone="info">META</Badge>
-                      </Show>
-                      <Show when={!item.onRemote && item.inMeta}>
-                        <Badge tone="danger">META ONLY</Badge>
-                      </Show>
-                    </div>
-                    <div class="flex gap-2">
-                      <button
-                        type="button"
-                        class="text-[11px] text-dim underline-offset-2 hover:text-ink hover:underline"
-                        onClick={() => void copyCdn(item.cdn)}
-                      >
-                        复制 URL
-                      </button>
-                    </div>
                   </div>
                 </li>
               );

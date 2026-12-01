@@ -16,13 +16,7 @@ function AppShell(props: ParentProps) {
   const bare = () => isImgbedPath(location.pathname);
 
   return (
-    <div
-      class={
-        bare()
-          ? 'mx-auto flex min-h-dvh max-w-5xl flex-col px-4 py-5 sm:px-6 sm:py-7'
-          : 'mx-auto flex min-h-dvh max-w-3xl flex-col px-4 py-5 sm:px-6 sm:py-7'
-      }
-    >
+    <div class="mx-auto flex min-h-dvh max-w-3xl flex-col px-4 py-5 sm:px-6 sm:py-7">
       <Show when={!bare()}>
         <Header />
       </Show>

@@ -15,8 +15,12 @@ import {
   hashFromCdnUrl,
   loadImageMeta,
   removeImageMeta,
+  removeImageMetaMany,
   upsertImageMeta,
+  upsertImageMetaMany,
 } from "../../src/lib/image-meta.mjs";
+
+export { removeImageMetaMany, upsertImageMetaMany };
 
 const execFileAsync = promisify(execFile);
 
@@ -170,9 +174,13 @@ async function uploadWebp(octokit, owner, repo, remotePath, webpBuf, log) {
 }
 
 /**
- * @param {{ buf: Buffer, log?: (msg: string) => void }} opts
+ * @param {{ buf: Buffer, log?: (msg: string) => void, skipMeta?: boolean }} opts
  */
-export async function ensureUploaded({ buf, log = () => {} }) {
+export async function ensureUploaded({
+  buf,
+  log = () => {},
+  skipMeta = false,
+}) {
   const token = await resolveToken();
   if (!token) {
     throw new Error(
@@ -188,20 +196,26 @@ export async function ensureUploaded({ buf, log = () => {} }) {
   const octokit = new Octokit({ auth: token });
 
   const assets = await buildImageAssets(buf);
-  const metaWrite = await upsertImageMeta(hash, {
-    w: assets.w,
-    h: assets.h,
-    color: assets.color,
-    lqip: assets.lqip,
-  });
-  log(
-    metaWrite.changed
-      ? `meta ${hash} ${assets.w}×${assets.h} ${assets.color}`
-      : `meta ${hash} 已是最新`,
-  );
+  if (!skipMeta) {
+    const metaWrite = await upsertImageMeta(hash, {
+      w: assets.w,
+      h: assets.h,
+      color: assets.color,
+      lqip: assets.lqip,
+    });
+    log(
+      metaWrite.changed
+        ? `meta ${hash} ${assets.w}×${assets.h} ${assets.color}`
+        : `meta ${hash} 已是最新`,
+    );
+  }
   log(
     `encode ${assets.encoding} ${buf.length} → ${assets.webp.length} bytes` +
-      (assets.webp.length > buf.length ? "（大于原文件）" : ""),
+      (assets.encoding === "original"
+        ? "（原 WebP 透传）"
+        : assets.webp.length > buf.length
+          ? "（仍大于原文件）"
+          : ""),
   );
 
   let commit;
@@ -229,6 +243,8 @@ export async function ensureUploaded({ buf, log = () => {} }) {
     cdn: cdnUrl(commit, remotePath),
     w: assets.w,
     h: assets.h,
+    color: assets.color,
+    lqip: assets.lqip,
   };
 }
 
@@ -341,7 +357,7 @@ export async function listRemoteWebps() {
 /**
  * 删除图床上的单个 WebP，并清本地 meta。
  * @param {string} hash
- * @param {{ allowReferenced?: boolean, referenced?: Set<string> }} [opts]
+ * @param {{ allowReferenced?: boolean, referenced?: Set<string>, skipMeta?: boolean }} [opts]
  */
 export async function deleteRemoteWebp(hash, opts = {}) {
   const key = hash.toLowerCase();
@@ -380,11 +396,15 @@ export async function deleteRemoteWebp(hash, opts = {}) {
     if (err?.status !== 404) throw err;
   }
 
-  const meta = await removeImageMeta(key);
+  let removedMeta = false;
+  if (!opts.skipMeta) {
+    const meta = await removeImageMeta(key);
+    removedMeta = meta.removed;
+  }
   return {
     hash: key,
     deletedRemote,
-    removedMeta: meta.removed,
+    removedMeta,
   };
 }
 

@@ -12,6 +12,8 @@ import {
   deleteRemoteWebp,
   ensureUploaded,
   readDotEnv,
+  removeImageMetaMany,
+  upsertImageMetaMany,
 } from '../scripts/lib/image-cdn.mjs';
 
 const API_PREFIX = '/api/imgbed';
@@ -195,8 +197,10 @@ async function handleApi(
       return;
     }
     const uploaded = [];
+    const metas = [];
     for (const file of files) {
-      const entry = await ensureUploaded({ buf: file.buf });
+      // 批量上传时跳过逐张写 meta，整批结束再落盘一次
+      const entry = await ensureUploaded({ buf: file.buf, skipMeta: true });
       uploaded.push({
         name: file.name,
         hash: entry.hash,
@@ -204,7 +208,15 @@ async function handleApi(
         w: entry.w,
         h: entry.h,
       });
+      metas.push({
+        hash: entry.hash,
+        w: entry.w,
+        h: entry.h,
+        color: entry.color,
+        lqip: entry.lqip,
+      });
     }
+    await upsertImageMetaMany(metas);
     sendJson(res, 200, { uploaded });
     return;
   }
@@ -221,7 +233,16 @@ async function handleApi(
     const referenced = await collectContentImageHashes();
     const results = [];
     for (const hash of hashes) {
-      results.push(await deleteRemoteWebp(hash, { referenced }));
+      // 批量删除时跳过逐张写 meta，整批结束再落盘一次
+      results.push(
+        await deleteRemoteWebp(hash, { referenced, skipMeta: true }),
+      );
+    }
+    const meta = await removeImageMetaMany(
+      results.map((r) => r.hash),
+    );
+    for (const r of results) {
+      r.removedMeta = meta.removed > 0;
     }
     sendJson(res, 200, { results });
     return;

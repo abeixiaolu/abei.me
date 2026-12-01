@@ -1254,9 +1254,9 @@ a {
   color: var(--gray-ink);
 }
 
-/* —— 实体按键感卡片 —— */
+/* —— 实体按键感卡片 / 按钮 —— */
+/* 不写死 display，避免盖掉按钮上的 inline-flex（图标+文字对齐） */
 .hw-key {
-  display: block;
   border-radius: var(--radius-key);
   corner-shape: squircle;
   background: var(--color-panel);
@@ -1300,70 +1300,133 @@ a {
   object-fit: cover;
 }
 
-/* —— SPEC-01 · Checkbox：按键 + 角 LED —— */
+/* —— SPEC-01 · 03 Checkbox：深色 latching key（SYNC / LOOP / METRO） —— */
+@property --lift {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
 .hw-check {
+  --travel: 11px;
+  --lift: var(--travel);
+  position: relative;
   display: inline-grid;
-  justify-items: center;
+  width: auto;
+  min-width: 72px;
+  padding: 6px;
+  overflow: visible;
+  border-radius: calc(10px * var(--corner-scale));
+  corner-shape: squircle;
+  background: linear-gradient(180deg, #0b0b0a, #1a1a19);
+  box-shadow:
+    inset 0 3px 6px rgb(0 0 0 / calc(0.85 * var(--shadow-k))),
+    inset 0 -1px 0 rgb(255 255 255 / 0.06),
+    0 1px 0 #fff,
+    0 -1px 0 rgb(0 0 0 / calc(0.08 * var(--shadow-k)));
   cursor: pointer;
+  user-select: none;
+  transition: --lift 140ms var(--ease-detent);
+}
+
+.hw-check > .hw-checkbox,
+.hw-check > .hw-check-label {
+  grid-area: 1 / 1;
+}
+
+.hw-check-label {
+  z-index: 1;
+  place-self: center;
+  font: 500 10px/1.2 var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #f1f1ee;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.6);
+  pointer-events: none;
+  translate: 0 calc(var(--lift) * -1);
+  transition: opacity 140ms;
+}
+
+.hw-check:has(input:checked),
+.hw-check:has([data-checked]) {
+  --lift: 0px;
+}
+
+.hw-check:has(input:checked) > .hw-check-label,
+.hw-check:has([data-checked]) > .hw-check-label {
+  opacity: 0.75;
+}
+
+.hw-check:has(input:active),
+.hw-check:active {
+  --lift: -1px;
 }
 
 .hw-checkbox {
-  position: relative;
-  display: block;
-  width: 48px;
-  height: 48px;
+  --cap-lit: 0.18;
+  --cap-shade: inset 0 -2px 2px rgb(0 0 0 / calc(0.45 * var(--shadow-k)));
+  width: 100%;
+  height: 40px;
   border: 0;
   border-radius: calc(6px * var(--corner-scale));
   corner-shape: squircle;
-  background: #f8f8f5;
+  background: linear-gradient(180deg, #44443f, #2a2a28 55%, #21211f);
   box-shadow:
-    inset 0 0 0 1px #d2d2cc,
-    0 2px 0 #bdbdb7;
-  transition:
-    translate 60ms,
-    box-shadow 60ms;
+    inset 0 1px 0 rgb(255 255 255 / var(--cap-lit)),
+    var(--cap-shade),
+    0 calc(max(0px, var(--lift)) * 0.0909) 0 #1b1b1a,
+    0 calc(max(0px, var(--lift)) * 0.1818) 0 #191918,
+    0 calc(max(0px, var(--lift)) * 0.2727) 0 #171716,
+    0 calc(max(0px, var(--lift)) * 0.3636) 0 #151514,
+    0 calc(max(0px, var(--lift)) * 0.4545) 0 #131312,
+    0 calc(max(0px, var(--lift)) * 0.5455) 0 #111110,
+    0 calc(max(0px, var(--lift)) * 0.6364) 0 #0f0f0e,
+    0 calc(max(0px, var(--lift)) * 0.7273) 0 #0d0d0c,
+    0 calc(max(0px, var(--lift)) * 0.8182) 0 #0b0b0a,
+    0 calc(max(0px, var(--lift)) * 0.9091) 0 #0a0a09,
+    0 calc(max(0px, var(--lift)) * 1) 0 #090908,
+    0 calc(max(0px, var(--lift)) + 2px) calc(max(0px, var(--lift)) * 0.9 + 1px)
+      rgb(0 0 0 / calc(0.7 * var(--shadow-k)));
+  translate: 0 calc(var(--lift) * -1);
+  transition: background 140ms;
 }
 
-.hw-check:active .hw-checkbox {
-  translate: 0 2px;
-  box-shadow: inset 0 0 0 1px #d2d2cc;
+.hw-checkbox[data-checked],
+.hw-check:has(input:checked) > .hw-checkbox {
+  --cap-lit: 0.07;
+  --cap-shade: inset 0 2px 6px rgb(0 0 0 / calc(0.5 * var(--shadow-k)));
+  background: linear-gradient(180deg, #2c2c2a, #1c1c1b);
 }
 
-.hw-checkbox-led {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #c4c4be;
-  box-shadow: inset 0 1px 1px rgb(0 0 0 / calc(0.15 * var(--shadow-k)));
+.hw-check:has(input:active) > .hw-checkbox,
+.hw-check:active > .hw-checkbox {
+  --cap-lit: 0.05;
+  --cap-shade: inset 0 2px 6px rgb(0 0 0 / calc(0.55 * var(--shadow-k)));
+  background: linear-gradient(180deg, #2a2a28, #1b1b1a);
 }
 
-.hw-checkbox-led[data-checked] {
-  background: var(--color-key);
-  box-shadow:
-    0 0 0 2px color-mix(in oklab, var(--color-key) 18%, transparent),
-    0 0 6px color-mix(in oklab, var(--color-key) 55%, transparent);
-}
-
-/* 图床卡片叠层：对齐 table 尺寸 */
-.hw-check[data-size="sm"] .hw-checkbox {
-  width: 28px;
-  height: 28px;
-  border-radius: calc(4px * var(--corner-scale));
-}
-
-.hw-check[data-size="sm"] .hw-checkbox-led {
-  top: 5px;
-  left: 5px;
-  width: 5px;
-  height: 5px;
-}
-
-.hw-check:focus-within .hw-checkbox {
+.hw-check:focus-within {
   outline: 2px solid var(--color-key);
   outline-offset: 2px;
+}
+
+/* 卡片操作行：与旁侧 hw-key 按钮同高（外框 32px） */
+.hw-check[data-size='sm'] {
+  --travel: 6px;
+  min-width: 52px;
+  height: 32px;
+  padding: 3px;
+  border-radius: calc(8px * var(--corner-scale));
+  box-sizing: border-box;
+}
+
+.hw-check[data-size='sm'] .hw-checkbox {
+  height: 26px;
+  border-radius: calc(5px * var(--corner-scale));
+}
+
+.hw-check[data-size='sm'] .hw-check-label {
+  font-size: 9px;
 }
 
 /* —— SPEC-01 · Toast：OLED 条堆在右下角 —— */

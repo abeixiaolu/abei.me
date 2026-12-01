@@ -209,12 +209,15 @@ export function contentPlugin(root = process.cwd()): Plugin {
     return cache;
   }
 
-  function invalidate() {
+  function invalidate({ reload = true } = {}) {
     cache = undefined;
     const mod = server?.moduleGraph.getModuleById(RESOLVED_ID);
     if (mod) {
       server!.moduleGraph.invalidateModule(mod);
-      server!.ws.send({ type: 'full-reload' });
+      // image-meta 随图床批量上传频繁写入：只失效模块，避免 full-reload 打断上传/剪贴板
+      if (reload) {
+        server!.ws.send({ type: 'full-reload' });
+      }
     }
   }
 
@@ -235,13 +238,19 @@ export function contentPlugin(root = process.cwd()): Plugin {
       devServer.watcher.add(markdownLib);
       devServer.watcher.add(imageMeta);
       devServer.watcher.on('all', (_event, file) => {
+        const isImageMeta = file.includes(
+          `${path.sep}src${path.sep}data${path.sep}image-meta.json`,
+        );
+        if (isImageMeta) {
+          invalidate({ reload: false });
+          return;
+        }
         if (
           file.includes(`${path.sep}src${path.sep}content${path.sep}`) ||
           file.includes(`${path.sep}src${path.sep}lib${path.sep}markdown.mjs`) ||
           file.includes(`${path.sep}src${path.sep}lib${path.sep}rehype-`) ||
           file.includes(`${path.sep}src${path.sep}lib${path.sep}image-meta.mjs`) ||
-          file.includes(`${path.sep}src${path.sep}lib${path.sep}film-md.mjs`) ||
-          file.includes(`${path.sep}src${path.sep}data${path.sep}image-meta.json`)
+          file.includes(`${path.sep}src${path.sep}lib${path.sep}film-md.mjs`)
         ) {
           invalidate();
         }

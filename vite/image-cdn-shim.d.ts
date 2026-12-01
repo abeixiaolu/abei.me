@@ -17,6 +17,7 @@ declare module '*image-cdn.mjs' {
   export function ensureUploaded(opts: {
     buf: Buffer;
     log?: (msg: string) => void;
+    skipMeta?: boolean;
   }): Promise<{
     hash: string;
     path: string;
@@ -24,7 +25,23 @@ declare module '*image-cdn.mjs' {
     cdn: string;
     w: number;
     h: number;
+    color: string;
+    lqip: string;
   }>;
+
+  export function upsertImageMetaMany(
+    entries: Array<{
+      hash: string;
+      w: number;
+      h: number;
+      color?: string;
+      lqip?: string;
+    }>,
+  ): Promise<{ changed: boolean }>;
+
+  export function removeImageMetaMany(
+    hashes: string[],
+  ): Promise<{ removed: number }>;
 
   export function listRemoteWebps(): Promise<{
     commit: string;
@@ -33,7 +50,11 @@ declare module '*image-cdn.mjs' {
 
   export function deleteRemoteWebp(
     hash: string,
-    opts?: { allowReferenced?: boolean; referenced?: Set<string> },
+    opts?: {
+      allowReferenced?: boolean;
+      referenced?: Set<string>;
+      skipMeta?: boolean;
+    },
   ): Promise<{
     hash: string;
     deletedRemote: boolean;
